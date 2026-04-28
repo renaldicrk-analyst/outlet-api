@@ -2,6 +2,7 @@ from fastapi import FastAPI
 import psycopg2
 import pandas as pd
 import os
+import requests
 
 app = FastAPI()
 
@@ -11,17 +12,68 @@ def root():
     return {"status": "API is running 🚀"}
 
 
+# 🔥 FUNCTION KIRIM KE TEAMS
+def send_to_teams(message: str):
+    try:
+        tenant_id = os.getenv("TENANT_ID")
+        client_id = os.getenv("CLIENT_ID")
+        client_secret = os.getenv("CLIENT_SECRET")
+        team_id = os.getenv("TEAM_ID")
+        channel_id = os.getenv("CHANNEL_ID")
+
+        # 🔑 ambil token
+        token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
+
+        token_data = {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "scope": "https://graph.microsoft.com/.default",
+            "grant_type": "client_credentials"
+        }
+
+        token_res = requests.post(token_url, data=token_data)
+        access_token = token_res.json().get("access_token")
+
+        if not access_token:
+            return {"error": "failed get token", "detail": token_res.text}
+
+        # 📤 kirim message ke Teams
+        post_url = f"https://graph.microsoft.com/v1.0/teams/{team_id}/channels/{channel_id}/messages"
+
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json"
+        }
+
+        payload = {
+            "body": {
+                "content": message
+            }
+        }
+
+        res = requests.post(post_url, headers=headers, json=payload)
+
+        return {"status_code": res.status_code, "response": res.text}
+
+    except Exception as e:
+        return {"error": str(e)}
+
+
 @app.get("/outlet")
 def get_data():
     conn = None
     try:
-        # VALIDASI ENV (biar jelas kalau ada yg kosong)
-        required_env = ["DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASS"]
+        # VALIDASI ENV
+        required_env = [
+            "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASS",
+            "TENANT_ID", "CLIENT_ID", "CLIENT_SECRET", "TEAM_ID", "CHANNEL_ID"
+        ]
+
         for env in required_env:
             if not os.getenv(env):
                 return {"error": f"{env} not set"}
 
-        # CONNECT DB (WAJIB SSL buat Supabase)
+        # CONNECT DB
         conn = psycopg2.connect(
             host=os.getenv("DB_HOST"),
             port=int(os.getenv("DB_PORT")),
@@ -39,19 +91,43 @@ def get_data():
 
         df = pd.read_sql(query, conn)
 
-        # HANDLE NaN (INI YANG BIKIN ERROR KEMARIN)
+        # HANDLE NaN
         df = df.astype(object)
         df = df.where(pd.notnull(df), None)
 
-        return df.to_dict(orient="records")
+        result = df.to_dict(orient="records")
 
-    except Exception as e:
-        # BIAR ERROR KELIATAN DI API (penting buat debug Railway)
+        # 🔥 KIRIM KE TEAMS (ambil 1 row dulu biar ga spam)
+        if result:
+            row = result[0]
+
+            message = f"""
+<b>Daily Active Outlet Report</b><br><br>
+
+Tanggal: {row['tanggal']}<br>
+SPV: {row['spv']}<br><br>
+
+Outlet Aktif: {row['outlet_aktif']}<br>
+Total Outlet: {row['jumlah_outlet']}<br>
+Tidak Aktif: {row['jumlah_tidak_aktif']}<br><br>
+
+List Outlet Tidak Aktif:<br>
+{row['list_outlet_tidak_aktif']}
+"""
+
+            send_result = send_to_teams(message)
+
+        else:
+            send_result = {"info": "no data"}
+
         return {
-            "error": str(e)
+            "data": result,
+            "teams_response": send_result
         }
 
+    except Exception as e:
+        return {"error": str(e)}
+
     finally:
-        # PASTIIN CONNECTION KE CLOSE
         if conn:
             conn.close()
