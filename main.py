@@ -8,6 +8,10 @@ load_dotenv()  # 🔥 ini penting
 
 app = FastAPI()
 
+print("DB_HOST:", os.getenv("DB_HOST"))
+print("DB_PORT:", os.getenv("DB_PORT"))
+print("DB_NAME:", os.getenv("DB_NAME"))
+
 @app.get("/outlet")
 def get_data():
     conn = psycopg2.connect(
